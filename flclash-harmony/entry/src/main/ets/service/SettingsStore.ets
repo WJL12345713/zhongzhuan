@@ -38,7 +38,7 @@ export class SettingsStore {
     cfg['allow-lan'] = true;
     cfg.ipv6 = false;
     cfg.mode = ProxyMode.Rule;
-    cfg['log-level'] = LogLevel.Info;
+    cfg['log-level'] = LogLevel.Warning;
     cfg['unified-delay'] = true;
     cfg['tcp-concurrent'] = false;
     cfg.overrideDns = false;
@@ -145,7 +145,7 @@ export class SettingsStore {
       base['allow-lan'] = parsed['allow-lan'] ?? true;
       base.ipv6 = parsed.ipv6 ?? false;
       base.mode = parsed.mode ?? ProxyMode.Rule;
-      base['log-level'] = parsed['log-level'] ?? LogLevel.Info;
+      base['log-level'] = parsed['log-level'] ?? LogLevel.Warning;
       base['unified-delay'] = parsed['unified-delay'] ?? true;
       base['tcp-concurrent'] = parsed['tcp-concurrent'] ?? false;
       base['geodata-mode'] = parsed['geodata-mode'];

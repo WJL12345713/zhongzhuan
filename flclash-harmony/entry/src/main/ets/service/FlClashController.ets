@@ -1,4 +1,6 @@
 import { common, Want } from '@kit.AbilityKit';
+import { power } from '@kit.BasicServicesKit';
+import { power } from '@kit.BasicServicesKit';
 import { vpnExtension } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
@@ -99,6 +101,10 @@ export class FlClashController {
   private trafficPoints: TrafficPoint[] = [];
   private logStopper: (() => void) | undefined = undefined;
   private isForeground: boolean = true;
+  private isDashboardActive: boolean = true;
+  private metricsTickCount: number = 0;
+  private isDashboardActive: boolean = true;
+  private metricsTickCount: number = 0;
   private vpnStartWallMs: number = 0;
   private autoUpdateInFlight: boolean = false;
   private lastAutoUpdateCheckMs: number = 0;
@@ -137,6 +143,7 @@ export class FlClashController {
     AppStorage.setOrCreate('themeMode', settings.themeMode);
     AppStorage.setOrCreate('pureBlack', settings.pureBlack);
     ThemeService.applySystemBars(context, ThemeService.getPalette(settings.themeId, isDark, settings.pureBlack), isDark).catch(() => {});
+    AppStorage.setOrCreate('appForeground', true);
     AppStorage.setOrCreate('vpnRunning', false);
     AppStorage.setOrCreate('vpnBusy', false);
     AppStorage.setOrCreate('vpnDurationSec', 0);
@@ -450,8 +457,8 @@ export class FlClashController {
       AppStorage.setOrCreate('outboundTrustScore', -1);
       AppStorage.setOrCreate('ipError', false);
       this.trafficPoints = [];
-      await BackgroundKeepAlive.start();
-      if (this.isForeground) {
+      this.metricsTickCount = 0;
+      if (this.isForeground && this.isDashboardActive) {
         this.startTicker();
       }
       this.syncWidget(true);
@@ -478,6 +485,7 @@ export class FlClashController {
         // ignore if already stopped
       }
       await BackgroundKeepAlive.stop();
+      this.metricsTickCount = 0;
       AppStorage.setOrCreate('vpnRunning', false);
       AppStorage.setOrCreate('speedUp', 0);
       AppStorage.setOrCreate('speedDown', 0);
@@ -528,9 +536,13 @@ export class FlClashController {
       return;
     }
     this.isForeground = foreground;
+    AppStorage.setOrCreate('appForeground', foreground);
     const running = AppStorage.get<boolean>('vpnRunning') ?? false;
     if (!foreground) {
       this.stopTicker();
+      if (running) {
+        this.syncWidget(false);
+      }
       return;
     }
     if (running) {
@@ -538,20 +550,54 @@ export class FlClashController {
         const elapsed = Math.max(0, Math.floor((Date.now() - this.vpnStartWallMs) / 1000));
         AppStorage.setOrCreate('vpnDurationSec', elapsed);
       }
-      this.tickMetrics().catch(() => {});
-      this.startTicker();
+      if (this.isDashboardActive) {
+        this.tickMetrics().catch(() => {});
+        this.startTicker();
+      }
     }
     this.checkAutoUpdateProfiles().catch(() => {});
   }
 
+  setDashboardActive(active: boolean): void {
+    if (this.isDashboardActive === active) {
+      return;
+    }
+    this.isDashboardActive = active;
+    const running = AppStorage.get<boolean>('vpnRunning') ?? false;
+    if (!active) {
+      this.stopTicker();
+      return;
+    }
+    if (running && this.isForeground) {
+      this.tickMetrics().catch(() => {});
+      this.startTicker();
+    }
+  }
+
+  private resolveMetricsIntervalMs(): number {
+    try {
+      const mode = power.getPowerMode();
+      if (
+        mode === power.DevicePowerMode.MODE_POWER_SAVE ||
+        mode === power.DevicePowerMode.MODE_EXTREME_POWER_SAVE
+      ) {
+        return 3500;
+      }
+    } catch (_) {
+      // fallback to normal interval
+    }
+    return 2000;
+  }
+
   private startTicker(): void {
-    if (!this.isForeground) {
+    if (!this.isForeground || !this.isDashboardActive) {
       return;
     }
     this.stopTicker();
+    const intervalMs = this.resolveMetricsIntervalMs();
     this.tickerId = setInterval(() => {
       this.tickMetrics();
-    }, 1000);
+    }, intervalMs);
   }
 
   private stopTicker(): void {
@@ -563,17 +609,18 @@ export class FlClashController {
 
   private async tickMetrics(): Promise<void> {
     const running = AppStorage.get<boolean>('vpnRunning') ?? false;
-    if (!running || !this.isForeground) {
+    if (!running || !this.isForeground || !this.isDashboardActive) {
       return;
     }
     let currentSec = 0;
     if (this.vpnStartWallMs > 0) {
       currentSec = Math.max(0, Math.floor((Date.now() - this.vpnStartWallMs) / 1000));
     } else {
-      currentSec = (AppStorage.get<number>('vpnDurationSec') ?? 0) + 1;
+      currentSec = (AppStorage.get<number>('vpnDurationSec') ?? 0) + 2;
     }
     AppStorage.setOrCreate('vpnDurationSec', currentSec);
-    const includeConns = currentSec % 3 === 0;
+    const includeConns = this.metricsTickCount % 3 === 0;
+    this.metricsTickCount++;
     try {
       const snapshot = await this.socketProxy.queryMetricsSnapshot(includeConns);
       AppStorage.setOrCreate('speedUp', snapshot.up);
@@ -587,7 +634,6 @@ export class FlClashController {
       AppStorage.setOrCreate('trafficRevision', Date.now());
       if (snapshot.connectionCount !== undefined) {
         AppStorage.setOrCreate('connectionCount', snapshot.connectionCount);
-        this.syncWidget(false);
       }
     } catch (_) {
       // ignore transient socket errors during shutdown

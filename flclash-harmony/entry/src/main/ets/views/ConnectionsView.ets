@@ -78,6 +78,7 @@ export struct ConnectionsView {
   @StorageProp('themeId') themeId: string = 'indigo';
   @StorageProp('isDark') isDark: boolean = false;
   @StorageProp('pureBlack') pureBlack: boolean = false;
+  @StorageProp('appForeground') @Watch('onForegroundChanged') appForeground: boolean = true;
 
   @State activeTab: number = 0;
   @State keyword: string = '';
@@ -94,12 +95,32 @@ export struct ConnectionsView {
 
   aboutToAppear(): void {
     this.refresh();
-    this.timerId = setInterval(() => {
-      this.refresh();
-    }, 1500);
+    this.startPolling();
   }
 
   aboutToDisappear(): void {
+    this.stopPolling();
+  }
+
+  onForegroundChanged(): void {
+    if (this.appForeground) {
+      this.refresh();
+      this.startPolling();
+    } else {
+      this.stopPolling();
+    }
+  }
+
+  private startPolling(): void {
+    if (!this.appForeground || this.timerId >= 0) {
+      return;
+    }
+    this.timerId = setInterval(() => {
+      this.refresh();
+    }, 3000);
+  }
+
+  private stopPolling(): void {
     if (this.timerId >= 0) {
       clearInterval(this.timerId);
       this.timerId = -1;

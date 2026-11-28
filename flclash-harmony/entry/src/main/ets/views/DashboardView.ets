@@ -22,6 +22,7 @@ struct VpnPulseDot {
   @Prop busyColor: string = '#D97706';
   @Prop idleColor: string = '#64748B';
 
+  @StorageProp('appForeground') @Watch('syncPulse') appForeground: boolean = true;
   @State pulseScale: number = 1;
   @State pulseOpacity: number = 0;
   private isVisible: boolean = true;
@@ -52,7 +53,7 @@ struct VpnPulseDot {
   }
 
   syncPulse(): void {
-    const shouldPulse = (this.vpnRunning || this.vpnBusy) && this.isVisible;
+    const shouldPulse = this.vpnBusy && this.isVisible && this.appForeground;
     if (!shouldPulse) {
       this.stopPulse();
       return;
@@ -65,12 +66,17 @@ struct VpnPulseDot {
     this.pulseOpacity = 0.55;
     try {
       this.getUIContext().animateTo({
-        duration: 1200,
-        iterations: -1,
+        duration: 900,
+        iterations: 3,
         playMode: PlayMode.Alternate,
-        curve: Curve.EaseInOut
+        curve: Curve.EaseInOut,
+        onFinish: () => {
+          this.pulsing = false;
+          this.pulseScale = 1;
+          this.pulseOpacity = 0;
+        }
       }, () => {
-        this.pulseScale = 1.95;
+        this.pulseScale = 1.85;
         this.pulseOpacity = 0;
       });
     } catch (_) {

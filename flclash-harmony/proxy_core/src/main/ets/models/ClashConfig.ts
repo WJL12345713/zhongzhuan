@@ -145,7 +145,7 @@ export class  ClashConfig {
   "allow-lan": boolean = true;
   "bind-address"?: string;
   mode?: ProxyMode = ProxyMode.Rule;
-  "log-level"?: LogLevel = LogLevel.Info;
+  "log-level"?: LogLevel = LogLevel.Warning;
   ipv6: boolean = false;
   "external-controller"?: string = '';
   "external-ui" : string = 'ui';
@@ -234,9 +234,7 @@ export class Dns {
   "fake-ip-filter-mode"?: string;
   "proxy-server-nameserver"?:string[]=[
     "https://doh.pub/dns-query",
-    "https://cloudflare-dns.com/dns-query",
-    "8.8.8.8",
-    "1.1.1.1"
+    "8.8.8.8"
   ]
   "fallback-filter": DnsFallbackFilter =  new DnsFallbackFilter();
   /** 值支持单个 DNS 字符串或 DNS 数组(mihomo nameserver-policy 值不按逗号拆分, 多 DNS 必须用数组) */
@@ -254,7 +252,7 @@ export class Dns {
   /** fake-ip 有效时间(秒): 默认 1 */
   "fake-ip-ttl"?: number = 1;
   /** fallback 懒查询: false=并发查询(UI 显示"fallback并发"), true=懒查询 */
-  "fallback-lazy-query"?: boolean = false;
+  "fallback-lazy-query"?: boolean = true;
 }
 
 export class DnsFallbackFilter {

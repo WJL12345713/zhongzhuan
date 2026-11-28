@@ -53,6 +53,7 @@ export class SocketProxyService implements IClashManager {
   active: boolean = false;
   @Trace offlineTime: number[] = [];
   private cachedIpcPort: number = 0;
+  private lastSocketAliveMs: number = 0;
   onConnectionRefused?: () => void;
 
   init(context: common.Context) {
@@ -62,6 +63,7 @@ export class SocketProxyService implements IClashManager {
 
   private invalidateIpcPort(): void {
     this.cachedIpcPort = 0;
+    this.lastSocketAliveMs = 0;
   }
 
   private notifyConnectionRefused(e: Error): void {
@@ -166,7 +168,11 @@ export class SocketProxyService implements IClashManager {
   async isSocketReady(): Promise<boolean> {
     const port = await this.readIpcPort();
     if (port <= 0) {
+      this.lastSocketAliveMs = 0;
       return false;
+    }
+    if (Date.now() - this.lastSocketAliveMs < 3000) {
+      return true;
     }
     const client = socket.constructTCPSocketInstance();
     try {
@@ -175,9 +181,11 @@ export class SocketProxyService implements IClashManager {
         timeout: 1000
       });
       try { client.close(); } catch (_) {}
+      this.lastSocketAliveMs = Date.now();
       return true;
     } catch (_) {
       try { client.close(); } catch (_) {}
+      this.lastSocketAliveMs = 0;
       return false;
     }
   }
@@ -439,6 +447,7 @@ export class SocketProxyService implements IClashManager {
         const eofIdx = fullMessage.indexOf('EOF');
         if (eofIdx >= 0) {
           const payload = fullMessage.substring(0, eofIdx);
+          this.lastSocketAliveMs = Date.now();
           settled = true;
           cleanup();
           this.ParseMessage(payload, resolve, reject);

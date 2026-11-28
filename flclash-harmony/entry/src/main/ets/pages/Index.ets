@@ -58,9 +58,10 @@ struct Index {
       this.currentTab = idx;
       this.tabsController.changeIndex(idx);
     });
+    FlClashController.get().setDashboardActive(idx === 0 && this.navStack.size() === 0);
     if (idx === 1) {
       const now = Date.now();
-      if (now - this.lastProxyRefreshMs > 2500) {
+      if (now - this.lastProxyRefreshMs > 15000) {
         this.lastProxyRefreshMs = now;
         setTimeout(() => {
           FlClashController.get().refreshProxyGroups().catch(() => {});
@@ -74,6 +75,7 @@ struct Index {
   }
 
   private openSubPage(name: string, param?: EditorNavParam): void {
+    FlClashController.get().setDashboardActive(false);
     this.navStack.pushPath({ name: name, param: param });
   }
 
@@ -141,6 +143,9 @@ struct Index {
       .backgroundColor(this.palette().pageBg)
     }
     .hideTitleBar(true)
+    .onDisAppear(() => {
+      FlClashController.get().setDashboardActive(this.currentTab === 0 && this.navStack.size() === 0);
+    })
   }
 
   @Builder

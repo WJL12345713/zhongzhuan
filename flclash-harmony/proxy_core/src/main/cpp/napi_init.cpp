@@ -109,6 +109,6 @@ static napi_module demoModule = {
 extern "C" __attribute__((constructor)) void RegisterProxy_coreModule(void)
 {
     setenv("GOMEMLIMIT", "128MiB", 0);
-    setenv("GOGC", "75", 0);
+    setenv("GOGC", "150", 0);
     napi_module_register(&demoModule);
 }
