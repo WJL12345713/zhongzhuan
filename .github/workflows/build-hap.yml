@@ -1,0 +1,61 @@
+name: Build HarmonyOS HAP
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'flclash-harmony/**'
+      - '.github/workflows/build-hap.yml'
+
+jobs:
+  build-hap:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev unzip curl
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup HarmonyOS Command Line Tools (6.0.1.251)
+        run: |
+          mkdir -p "$HOME/ohos-cli"
+          cd "$HOME/ohos-cli"
+          curl -fSL -o cli.zip "https://huggingface.co/csukuangfj/harmonyos-commandline-tools/resolve/main/commandline-tools-linux-x64-6.0.1.251.zip"
+          unzip -q cli.zip
+          rm -f cli.zip
+          CLI_DIR="$HOME/ohos-cli/command-line-tools"
+          chmod +x "$CLI_DIR"/bin/* "$CLI_DIR"/tool/node/bin/* "$CLI_DIR"/ohpm/bin/* "$CLI_DIR"/hvigor/bin/* 2>/dev/null || true
+          echo "COMMANDLINE_TOOL_DIR=$CLI_DIR" >> "$GITHUB_ENV"
+          echo "DEVECO_SDK_HOME=$CLI_DIR/sdk" >> "$GITHUB_ENV"
+          echo "$CLI_DIR/bin" >> "$GITHUB_PATH"
+          echo "$CLI_DIR/tool/node/bin" >> "$GITHUB_PATH"
+          echo "$CLI_DIR/ohpm/bin" >> "$GITHUB_PATH"
+          echo "$CLI_DIR/hvigor/bin" >> "$GITHUB_PATH"
+          echo "$CLI_DIR/sdk/default/openharmony/toolchains" >> "$GITHUB_PATH"
+
+      - name: Install dependencies and build release HAP
+        working-directory: flclash-harmony
+        run: |
+          ohpm -v
+          hvigorw -v
+          ohpm config set registry https://ohpm.openharmony.cn/ohpm/
+          ohpm install --all
+          hvigorw assembleHap -p product=default -p buildMode=release --no-daemon
+
+      - name: Upload unsigned HAP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlClash-HarmonyOS-unsigned-hap
+          path: flclash-harmony/entry/build/default/outputs/default/*.hap
+          if-no-files-found: error
