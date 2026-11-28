@@ -7,11 +7,11 @@
 ## 1. 基线与构建状态
 
 - **仓库与分支**：`WJL12345713/zhongzhuan`（`main`）
-- **当前代码版本号**：`versionName: "1.1.0"`、`versionCode: 1000002`（`flclash-harmony/AppScope/app.json5`，本次尚未递增版本号）
-- **最新已验证构建**：
+- **当前代码版本号**：`versionName: "1.1.1"`、`versionCode: 1000003`（`flclash-harmony/AppScope/app.json5`）
+- **上一云端基线构建**：
   - GitHub Actions 工作流：[`.github/workflows/build-hap.yml`](../../.github/workflows/build-hap.yml)
-  - 最近成功构建：[Run #46147430505](https://github.com/WJL12345713/zhongzhuan/actions/runs/46147430505)（对应代码提交 `0df9165`）
-  - 产物名称：`FlClash-HarmonyOS-unsigned-hap`（解压为 `entry-default-unsigned.hap`，约 `102.12 MB`，未签名）
+  - 基线构建：[Run #46147430505](https://github.com/WJL12345713/zhongzhuan/actions/runs/46147430505)（对应代码提交 `0df9165`）
+  - 本地最新未签名产物：`flclash-harmony/dist/FlClash-HarmonyOS-v1.1.1-unsigned.hap`（由 `ohos-cli` `hvigorw` Release 编译生成）
 
 ---
 
@@ -59,6 +59,39 @@
 - **修复内容**：
   - `ClashConfig.ts`：将默认 `"fake-ip-ttl"` 从 `1` 改为 `300`（5 分钟）；将华为/鸿蒙系统常用域名（`+.hicloud.com`、`+.huawei.com`、`+.dbankcdn.com`、`+.harmonyos.com`、`*.local`、NTP/STUN 域名）加入默认 `fake-ip-filter`。
   - `SettingsStore.ets`：在 `parseClashConfig()` 中自动将旧缓存里 `<= 1` 的 `fake-ip-ttl` 迁移升级为 `300`。
+
+### 3.4 `:vpn` 内核调度、TUN 协议栈、Fake-IP 迁移与长连接优化（`v1.1.1`）
+- **真机 `hdc` 与 `libflclash.so` 深度排查结论**（针对已安装 `0df9165` 基线包）：
+  1. `/proc/<vpn_pid>/stat` 显示 `:vpn` 进程创建了 `38` 个线程，累计用户态 CPU (`138.12s`) 为内核态 (`12.23s`) 的 **11.3 倍**，静默待机偶发 `12.5%~30.4%` 尖峰；
+  2. `hidumper --net` 实测仍存在 `35` 条 `198.18.0.*:443` Fake-IP 连接（其中 `198.18.0.96:443` `TIME_WAIT` 达 `20` 条、`CLOSE_WAIT` `9` 条），原因在于旧版持久化 `clashConfigJson` 未合并新增华为/鸿蒙系统域名 `fake-ip-filter`，且默认 `overrideDns=false` 时订阅 YAML 自带的 `dns:` 段会绕过 `ClashConfig.ts` 的默认过滤表；
+  3. `libflclash.so` 反汇编确认 `main.initSocketHook` 在每次调用 `protect(fd)` 时以 `20ms` 步长轮询 `FdMap`（最长 `500ms`），同时 `hilog` 可见每次 `protect(fd)` 均触发 `netmanager` 打印权限回退日志（3 分钟内 `70+` 次）并唤醒 `netsysnative` / `hiview` / `hilogd`；
+  4. 默认 `Tun.stack = Mixed` 会让所有 UDP/QUIC（443）走 Go 用户态 gVisor 协议栈，且 `ClashConfig` 构造函数默认附带 `SnifferDefault.enable = true`（对 HTTP/TLS/QUIC 执行流嗅探，包含 QUIC Initial 解密）。
+- **修复与优化内容**：
+  1. **Go 运行时调度限核与 GC 放宽**（`proxy_core/src/main/cpp/napi_init.cpp`）：新增 `setenv("GOMAXPROCS", "4", 0)` 避免在 14 核设备上拉起过多大核线程争抢调度；`GOGC` 调至 `200`（保留 `GOMEMLIMIT=128MiB` 上限）。
+  2. **切换默认 TUN 协议栈并关闭冗余 Sniffer**（`ClashConfig.ts`、`SettingsStore.ets`、`ConfigSettingsView.ets`）：
+     - 默认 `Tun.stack` 从 `Mixed` 改为 `System`（走 `sing-tun` 轻量系统栈，规避 UDP/QUIC 走 gVisor 用户态开销）；
+     - `SnifferDefault.enable` 默认改为 `false`，仅当用户开启「覆写域名嗅探 (Sniffer)」时启用；
+     - `defaultKeepAliveInterval` 从 `30s` 放宽至 `120s`，减少空闲长连接保活探测唤醒射频频次；
+     - 在 `SettingsStore` 中加入一次性 `powerProfileVersion = 1` 迁移，使已有测试机无需清数据即可自动切换上述低功耗默认项，同时保留后续在设置页手动覆盖的自由。
+  3. **Fake-IP 全路径补全与策略组 `lazy: true` 注入**（`YamlUtils.ts`、`Profile.ets`、`FlClashController.ets`、`SettingsStore.ets`）：
+     - 在 `SettingsStore.parseClashConfig()` 与 `YamlUtils.applyPowerDefaultsToDoc()` 双链路自动补全华为/鸿蒙系统域名（`+.hicloud.com`、`+.huawei.com`、`+.dbankcdn.com`、`+.harmonyos.com`、`+.hispace.hicloud.com`、`+.push.hicloud.com`、`+.vmall.com` 等）到 `fake-ip-filter`；
+     - 为未显式设置 `lazy` 的 `url-test` / `fallback` / `load-balance` 策略组及 providers 自动注入 `lazy: true`，并在 `loadActiveProfile()` 时幂等检查补齐。
+  4. **IPC 长连接复用与外围轮询收敛**（`SocketProxyService.ets`、`FlClashController.ets`、`FlClashVpnService.ets`、`Request.ts`、`LogsView.ets`）：
+     - `SocketProxyService` 对高频常规 RPC 复用单条串行持久化 `127.0.0.1` TCP 连接，消除每 2 秒指标轮询的握手与 `TIME_WAIT` 开销；`checkIpInfo` 失败重试上限从 4 轮减为 2 轮；
+     - `Request.queryCurrentIpInfo` 竞速胜出或超时后立即 `destroy()` 其余在途请求，避免冗余 TLS/HTTP 流量；
+     - `FlClashController.tickMetrics` 将连接数全量拉取频次从每 3 tick 放宽至每 5 tick（10 秒/省电 17.5 秒）；
+     - `FlClashVpnService.startClash` 在 `protectWithRetry` 返回后检查 `isStopped` 再调用 `setFdMap`；
+     - `LogsView` 监听 `appForeground`，退后台自动 `stopLogs()` 暂停日志流推送。
+
+### 3.5 `v1.1.1` 真机 `hdc` 实测对比验证（设备 `5MT0226707008737`，`22:07:31` 装机）
+- **版本确认**：`bm dump -n com.flclash.harmony` 确认运行 `versionName: "1.1.1"`（`versionCode: 1000003`）。
+- **稳态功耗与 CPU 表现**：
+  - 8 秒静默采样 `/proc/41650/stat`：`:vpn` 进程 `utime` 仅增加 `50ms`（单核约 `0.625%`），`VmRSS` 从峰值 `247.8 MB` 回落至 `151.1 MB`，线程数 `34`（`v1.1.0` 静默基线为 `38`）；
+  - 刷推实测窗口（`com.twitter.android` 占 `7.17%`、`26` 条并发代理连接）`hidumper --cpuusage` 显示 `:vpn` 平均总占用 **`1.14%`**（用户态 `0.76%` + 内核态 `0.39%`），主 UI 进程 **`0.0%`**；
+  - 电池温度维持 **`27.0°C`**、`soc_thermal` **`30.0°C`**、`shell_back` **`30.0°C`**。
+- **连接与 IPC 收敛效果**：
+  - `198.18.*` Fake-IP 残留连接从 `v1.1.0` 的 `35` 条（含 `TIME_WAIT` 20 条、`CLOSE_WAIT` 9 条）降至 **`1` 条**；
+  - `127.0.0.1` 回环 IPC 稳定为 `2` 条 `ESTABLISHED`（长连接复用生效，`0` 条 `TIME_WAIT`）。
 
 ---
 

@@ -26,7 +26,30 @@ const defaultGeoXMap = {
 } as GeoXUrl
 
 export const defaultMixedPort = 7890;
-export const defaultKeepAliveInterval = 30;
+export const defaultKeepAliveInterval = 120;
+
+export const HARMONY_FAKE_IP_FILTER_DEFAULTS: string[] = [
+  "*.lan",
+  "*.local",
+  "localhost.ptlogin2.qq.com",
+  "+.hicloud.com",
+  "+.huawei.com",
+  "+.dbankcdn.com",
+  "+.harmonyos.com",
+  "+.hispace.hicloud.com",
+  "+.push.hicloud.com",
+  "+.vmall.com",
+  "time.*.com",
+  "time.*.gov",
+  "ntp.*.com",
+  "*.ntp.org.cn",
+  "stun.*.*"
+];
+
+export const DEFAULT_PROXY_SERVER_NAMESERVERS: string[] = [
+  "https://doh.pub/dns-query",
+  "8.8.8.8"
+];
 
 /**
  * 默认 hosts 映射(与 entry 层 updateData 共用同一常量, 避免两处重复定义不一致)。
@@ -187,7 +210,7 @@ export class Tun {
   enable: boolean = true
   "tun-ip": string = "172.19.0.1/30"
   device: string = ""
-  stack: TunStack = TunStack.Mixed
+  stack: TunStack = TunStack.System
   "auto-route": boolean = true
   "auto-detect-interface": boolean = true
   /** 仅代理模式：TUN 只处理代理流量，直连（DIRECT）流量直接放行（mihomo 专用参数，须在 tun 段） */
@@ -226,26 +249,10 @@ export class Dns {
     "tls://1.1.1.1",
   ];
   "fake-ip-range"?: string = "198.18.0.1/16"
-  "fake-ip-filter"?: string[] = [
-    "*.lan",
-    "*.local",
-    "localhost.ptlogin2.qq.com",
-    "+.hicloud.com",
-    "+.huawei.com",
-    "+.dbankcdn.com",
-    "+.harmonyos.com",
-    "time.*.com",
-    "time.*.gov",
-    "ntp.*.com",
-    "*.ntp.org.cn",
-    "stun.*.*"
-  ];
+  "fake-ip-filter"?: string[] = HARMONY_FAKE_IP_FILTER_DEFAULTS.slice();
   /** mihomo 枚举: blacklist | whitelist | rule */
   "fake-ip-filter-mode"?: string;
-  "proxy-server-nameserver"?:string[]=[
-    "https://doh.pub/dns-query",
-    "8.8.8.8"
-  ]
+  "proxy-server-nameserver"?: string[] = DEFAULT_PROXY_SERVER_NAMESERVERS.slice();
   "fallback-filter": DnsFallbackFilter =  new DnsFallbackFilter();
   /** 值支持单个 DNS 字符串或 DNS 数组(mihomo nameserver-policy 值不按逗号拆分, 多 DNS 必须用数组) */
   "nameserver-policy"?: Record<string, string | string[]> = {
@@ -294,7 +301,7 @@ export enum DnsEnhancedMode {
 }
 
 export class SnifferDefault {
-  enable?: boolean = true;
+  enable?: boolean = false;
   sniffing?: string[] = [];
   "force-dns-mapping"?: boolean = true;
   "parse-pure-ip"?: boolean = true;

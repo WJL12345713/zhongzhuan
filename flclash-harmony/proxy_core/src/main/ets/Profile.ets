@@ -715,24 +715,31 @@ export class Profile {
     }
     try {
       const file = await fs.open(filePath, fs.OpenMode.READ_ONLY);
-      const stat = await fs.stat(file.fd);
-      const buffer = new ArrayBuffer(stat.size);
-      await fs.read(file.fd, buffer);
-      await fs.close(file.fd);
-
-      const decoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
-      const rawStr = decoder.decodeToString(new Uint8Array(buffer));
+      let rawStr = '';
+      try {
+        const stat = await fs.stat(file.fd);
+        const buffer = new ArrayBuffer(stat.size);
+        await fs.read(file.fd, buffer);
+        const decoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
+        rawStr = decoder.decodeToString(new Uint8Array(buffer));
+      } finally {
+        await fs.close(file.fd);
+      }
 
       const injectedStr = YamlUtils.injectProvidersLazy(rawStr);
       if (injectedStr === rawStr) {
-        return false; // 无 proxy-providers 或已全部 lazy, 无需写盘
+        return false; // 已含懒加载与过滤配置, 无需写盘
       }
 
       const destFile = await fs.open(filePath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-      const bytes = utf8e.encodeInto(injectedStr);
-      await fs.write(destFile.fd, bytes.buffer);
-      await fs.close(destFile.fd);
-      console.info(`Profile [${this.name}] proxy-providers 已注入 lazy: true`);
+      try {
+        const bytes = utf8e.encodeInto(injectedStr);
+        const outBuf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        await fs.write(destFile.fd, outBuf);
+      } finally {
+        await fs.close(destFile.fd);
+      }
+      console.info(`Profile [${this.name}] 已补齐懒加载与鸿蒙 Fake-IP 过滤`);
       return true;
     } catch (e) {
       console.warn(`Profile [${this.name}] ensureProvidersLazy 失败`, e);

@@ -1,6 +1,7 @@
 import { parse, stringify, parseDocument, isScalar, isSeq, isMap } from 'yaml';
 import type { Scalar, YAMLSeq, YAMLMap } from 'yaml';
 import { util } from '@kit.ArkTS';
+import { HARMONY_FAKE_IP_FILTER_DEFAULTS } from '../models/ClashConfig';
 
 export class YamlUtils {
   /**
@@ -333,25 +334,11 @@ export class YamlUtils {
       }
       doc['rules'] = finalRules;
 
-      // --- 提供者懒加载注入 ---
-      // 远程 http proxy-provider / rule-provider 未设置 lazy 时, mihomo 加载配置会同步下载
-      // 所有远程订阅源与规则集, 导致配置切换/冷启动加载缓慢(网络往返+失败重试)。
-      // 注入 lazy: true 让订阅/规则集按需懒加载, 显著加快切换与启动速度
-      // (节点由健康检查/懒加载逐步填充, 规则集首次命中规则时才拉取)。
+      // --- 提供者与策略组懒加载及鸿蒙 Fake-IP 过滤注入 ---
       try {
-        for (const section of ['proxy-providers', 'rule-providers']) {
-          const providers = doc[section] as Record<string, Object | undefined> | undefined;
-          if (providers && typeof providers === 'object') {
-            for (const key of Object.keys(providers)) {
-              const p = providers[key] as Record<string, Object | undefined> | undefined;
-              if (p && typeof p === 'object' && p['lazy'] === undefined) {
-                p['lazy'] = true;
-              }
-            }
-          }
-        }
+        YamlUtils.applyPowerDefaultsToDoc(doc);
       } catch (e) {
-        console.warn("providers lazy 注入失败，跳过:", e);
+        console.warn("power defaults 注入失败，跳过:", e);
       }
 
       // 按需插入 dns 代理节点：仅当最终规则中存在以 dns 为动作的规则
@@ -399,24 +386,68 @@ export class YamlUtils {
    * @param yamlContent 配置内容
    * @returns 注入后的 YAML；若无需修改(无 providers 或已全部 lazy)返回原内容
    */
+  private static applyPowerDefaultsToDoc(doc: Record<string, Object | undefined>): boolean {
+    let changed = false;
+    for (const section of ['proxy-providers', 'rule-providers']) {
+      const providers = doc[section] as Record<string, Object | undefined> | undefined;
+      if (!providers || typeof providers !== 'object') {
+        continue;
+      }
+      for (const key of Object.keys(providers)) {
+        const p = providers[key] as Record<string, Object | undefined> | undefined;
+        if (p && typeof p === 'object' && p['lazy'] === undefined) {
+          p['lazy'] = true;
+          changed = true;
+        }
+      }
+    }
+
+    const groups = doc['proxy-groups'] as Array<Record<string, Object | undefined>> | undefined;
+    if (Array.isArray(groups)) {
+      for (const g of groups) {
+        if (!g || typeof g !== 'object') {
+          continue;
+        }
+        const gType = g['type'];
+        if ((gType === 'url-test' || gType === 'fallback' || gType === 'load-balance') && g['lazy'] === undefined) {
+          g['lazy'] = true;
+          changed = true;
+        }
+      }
+    }
+
+    const dns = doc['dns'] as Record<string, Object | undefined> | undefined;
+    if (dns && typeof dns === 'object') {
+      const enhanced = dns['enhanced-mode'];
+      const filterMode = dns['fake-ip-filter-mode'];
+      if ((enhanced === undefined || enhanced === 'fake-ip') && filterMode !== 'whitelist') {
+        const rawFilter = dns['fake-ip-filter'];
+        const list: Array<string> = Array.isArray(rawFilter)
+          ? (rawFilter as Array<Object>).map((item: Object) => String(item))
+          : [];
+        let filterChanged = !Array.isArray(rawFilter);
+        for (const pattern of HARMONY_FAKE_IP_FILTER_DEFAULTS) {
+          if (!list.includes(pattern)) {
+            list.push(pattern);
+            filterChanged = true;
+          }
+        }
+        if (filterChanged) {
+          dns['fake-ip-filter'] = list;
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * 对已落盘的旧配置补齐 providers/proxy-groups 懒加载与鸿蒙 Fake-IP 过滤项（幂等，未变不写盘）。
+   */
   static injectProvidersLazy(yamlContent: string): string {
     try {
       const doc = YamlUtils.parseYamlSafe(yamlContent);
-      let changed = false;
-      // proxy-providers 与 rule-providers 统一注入 lazy, 避免同步下载远程资源
-      for (const section of ['proxy-providers', 'rule-providers']) {
-        const providers = doc[section] as Record<string, Object | undefined> | undefined;
-        if (!providers || typeof providers !== 'object') {
-          continue;
-        }
-        for (const key of Object.keys(providers)) {
-          const p = providers[key] as Record<string, Object | undefined> | undefined;
-          if (p && typeof p === 'object' && p['lazy'] === undefined) {
-            p['lazy'] = true;
-            changed = true;
-          }
-        }
-      }
+      const changed = YamlUtils.applyPowerDefaultsToDoc(doc);
       return changed ? stringify(doc) : yamlContent;
     } catch (e) {
       console.warn("providers lazy 注入失败，返回原内容:", e);

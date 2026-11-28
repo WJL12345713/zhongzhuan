@@ -454,31 +454,54 @@ export async function queryCurrentIpInfo(
 
   const ipv6Promise = (!preferProxyExit && enableIpv6) ? queryIpv6Info() : Promise.resolve(null);
 
+  const activeRequests: Array<http.HttpRequest> = [];
+  const cancelRemainingRequests = (): void => {
+    while (activeRequests.length > 0) {
+      const req = activeRequests.pop();
+      if (req) {
+        try {
+          req.destroy();
+        } catch (_) {}
+      }
+    }
+  };
+
   const result = await new Promise<IpInfo | null>((resolve) => {
     let settled = false;
     let failedCount = 0;
     const total = entries.length;
+    let raceTimerId: number = -1;
+
+    const finishRace = (info: IpInfo | null): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (raceTimerId >= 0) {
+        clearTimeout(raceTimerId);
+        raceTimerId = -1;
+      }
+      cancelRemainingRequests();
+      resolve(info);
+    };
 
     for (const [url, parser] of entries) {
-      requestIpInfoFast(url, parser, perReqTimeout, forceIpv4).then((info: IpInfo | null) => {
+      requestIpInfoFast(url, parser, perReqTimeout, forceIpv4, activeRequests).then((info: IpInfo | null) => {
         if (settled) return;
         if (info) {
-          settled = true;
-          resolve(info);
+          finishRace(info);
         } else {
           failedCount++;
           if (failedCount >= total) {
-            resolve(null);
+            finishRace(null);
           }
         }
       });
     }
 
-    setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        resolve(null);
-      }
+    raceTimerId = setTimeout(() => {
+      raceTimerId = -1;
+      finishRace(null);
     }, CONCURRENT_RACE_TIMEOUT);
   });
 
@@ -524,9 +547,13 @@ async function requestIpInfoFast(
   url: string,
   parser: IpInfoTextParser,
   timeout: number,
-  forceIpv4: boolean = false
+  forceIpv4: boolean = false,
+  tracker?: Array<http.HttpRequest>
 ): Promise<IpInfo | null> {
   const httpRequest = http.createHttp();
+  if (tracker) {
+    tracker.push(httpRequest);
+  }
   try {
     const options: http.HttpRequestOptions = {
       connectTimeout: timeout,
@@ -546,7 +573,15 @@ async function requestIpInfoFast(
   } catch (e) {
     return null;
   } finally {
-    httpRequest.destroy();
+    if (tracker) {
+      const idx = tracker.indexOf(httpRequest);
+      if (idx >= 0) {
+        tracker.splice(idx, 1);
+      }
+    }
+    try {
+      httpRequest.destroy();
+    } catch (_) {}
   }
 }
 

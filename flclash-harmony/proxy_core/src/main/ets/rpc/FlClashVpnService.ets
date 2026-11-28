@@ -513,7 +513,9 @@ export class FlClashVpnService extends CommonVpnService {
         return;
       }
       this.protectWithRetry(fd, 3).then(() => {
-        setFdMap(id);
+        if (!this.isStopped) {
+          setFdMap(id);
+        }
       }).catch((protectErr: Error) => {
         hilog.error(DOMAIN, TAG, 'protect failed fd=%{public}d id=%{public}d err=%{public}s', fd, id, protectErr.message);
       });

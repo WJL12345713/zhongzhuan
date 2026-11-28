@@ -18,8 +18,8 @@ export struct ConfigSettingsView {
   @State ipv6: boolean = true;
   @State unifiedDelay: boolean = true;
   @State tcpConcurrent: boolean = false;
-  @State logLevel: LogLevel = LogLevel.Info;
-  @State tunStack: TunStack = TunStack.Mixed;
+  @State logLevel: LogLevel = LogLevel.Warning;
+  @State tunStack: TunStack = TunStack.System;
   @State tunMtu: string = '1400';
   @State bypassPrivate: boolean = true;
   @State overrideDns: boolean = false;
@@ -39,8 +39,8 @@ export struct ConfigSettingsView {
     this.ipv6 = cfg.ipv6;
     this.unifiedDelay = cfg['unified-delay'] ?? true;
     this.tcpConcurrent = cfg['tcp-concurrent'] ?? false;
-    this.logLevel = cfg['log-level'] ?? LogLevel.Info;
-    this.tunStack = cfg.tun?.stack ?? TunStack.Mixed;
+    this.logLevel = cfg['log-level'] ?? LogLevel.Warning;
+    this.tunStack = cfg.tun?.stack ?? TunStack.System;
     this.tunMtu = `${cfg.tun?.mtu ?? 1400}`;
     this.bypassPrivate = (cfg['route-mode'] ?? RouteMode.Config) === RouteMode.BypassPrivate;
     this.overrideDns = cfg.overrideDns;
@@ -79,6 +79,9 @@ export struct ConfigSettingsView {
       cfg['route-mode'] = this.bypassPrivate ? RouteMode.BypassPrivate : RouteMode.Config;
       cfg.overrideDns = this.overrideDns;
       cfg.overrideSniffer = this.overrideSniffer;
+      if (cfg.sniffer) {
+        cfg.sniffer.enable = this.overrideSniffer;
+      }
 
       const parsedMtu = parseInt(this.tunMtu, 10);
       if (Number.isNaN(parsedMtu) || parsedMtu < 1280 || parsedMtu > 65535) {

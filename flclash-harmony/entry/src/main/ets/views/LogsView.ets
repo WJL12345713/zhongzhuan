@@ -60,6 +60,7 @@ export struct LogsView {
   @StorageProp('themeId') themeId: string = 'indigo';
   @StorageProp('isDark') isDark: boolean = false;
   @StorageProp('pureBlack') pureBlack: boolean = false;
+  @StorageProp('appForeground') @Watch('onForegroundChanged') appForeground: boolean = true;
 
   @State displayCount: number = 0;
   @State paused: boolean = false;
@@ -75,6 +76,32 @@ export struct LogsView {
 
   aboutToAppear(): void {
     this.disposed = false;
+    if (this.appForeground) {
+      this.startLogStream();
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    if (this.rebuildTimerId >= 0) {
+      clearTimeout(this.rebuildTimerId);
+      this.rebuildTimerId = -1;
+    }
+    this.controller.stopLogs();
+  }
+
+  onForegroundChanged(): void {
+    if (this.disposed) {
+      return;
+    }
+    if (this.appForeground) {
+      this.startLogStream();
+    } else {
+      this.controller.stopLogs();
+    }
+  }
+
+  private startLogStream(): void {
     this.controller.startLogs((info: LogInfo) => {
       if (this.disposed) {
         this.controller.stopLogs();
@@ -89,19 +116,10 @@ export struct LogsView {
       }
       this.scheduleLogRebuild();
     }).then(() => {
-      if (this.disposed) {
+      if (this.disposed || !this.appForeground) {
         this.controller.stopLogs();
       }
     }).catch(() => {});
-  }
-
-  aboutToDisappear(): void {
-    this.disposed = true;
-    if (this.rebuildTimerId >= 0) {
-      clearTimeout(this.rebuildTimerId);
-      this.rebuildTimerId = -1;
-    }
-    this.controller.stopLogs();
   }
 
   private scheduleLogRebuild(): void {

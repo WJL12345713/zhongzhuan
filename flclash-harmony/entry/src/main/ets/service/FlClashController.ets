@@ -616,7 +616,7 @@ export class FlClashController {
       currentSec = (AppStorage.get<number>('vpnDurationSec') ?? 0) + 2;
     }
     AppStorage.setOrCreate('vpnDurationSec', currentSec);
-    const includeConns = this.metricsTickCount % 3 === 0;
+    const includeConns = this.metricsTickCount % 5 === 0;
     this.metricsTickCount++;
     try {
       const snapshot = await this.socketProxy.queryMetricsSnapshot(includeConns);
@@ -764,6 +764,10 @@ export class FlClashController {
       return;
     }
     const profile = await this.profileRepo.query(settings.currentProfileId);
+    if (profile) {
+      profile.loadContext(this.context);
+      await profile.ensureProvidersLazy();
+    }
     const clashConfig = SettingsStore.parseClashConfig(settings);
     const selectedMap: Record<string, string> = profile ? profile.getSelectedMap() : {};
     const extParams: ConfigExtendedParams = {

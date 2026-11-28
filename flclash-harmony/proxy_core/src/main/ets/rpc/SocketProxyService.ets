@@ -54,16 +54,33 @@ export class SocketProxyService implements IClashManager {
   @Trace offlineTime: number[] = [];
   private cachedIpcPort: number = 0;
   private lastSocketAliveMs: number = 0;
+  private rpcSocket: socket.TCPSocket | undefined = undefined;
+  private rpcSocketPort: number = 0;
+  private rpcTail: Promise<void> = Promise.resolve();
   onConnectionRefused?: () => void;
 
   init(context: common.Context) {
     this.context = context;
     this.cachedIpcPort = 0;
+    this.closePersistentRpcSocket();
+  }
+
+  private closePersistentRpcSocket(): void {
+    const sock = this.rpcSocket;
+    this.rpcSocket = undefined;
+    this.rpcSocketPort = 0;
+    if (sock) {
+      try { sock.off('message'); } catch (_) {}
+      try { sock.off('error'); } catch (_) {}
+      try { sock.off('close'); } catch (_) {}
+      try { sock.close(); } catch (_) {}
+    }
   }
 
   private invalidateIpcPort(): void {
     this.cachedIpcPort = 0;
     this.lastSocketAliveMs = 0;
+    this.closePersistentRpcSocket();
   }
 
   private notifyConnectionRefused(e: Error): void {
@@ -171,7 +188,10 @@ export class SocketProxyService implements IClashManager {
       this.lastSocketAliveMs = 0;
       return false;
     }
-    if (Date.now() - this.lastSocketAliveMs < 3000) {
+    if (
+      (this.rpcSocket && this.rpcSocketPort === port && Date.now() - this.lastSocketAliveMs < 5000) ||
+      Date.now() - this.lastSocketAliveMs < 3000
+    ) {
       return true;
     }
     const client = socket.constructTCPSocketInstance();
@@ -207,40 +227,23 @@ export class SocketProxyService implements IClashManager {
       } as IpInfo;
     }
 
-    hilog.warn(DOMAIN, TAG, 'checkIpInfo first attempt failed, retrying (proxyExit=%{public}s)', String(preferProxyExit));
-    for (let i = 0; i < 2; i++) {
-      await new Promise<void>((r: Function) => { setTimeout(r, 1000); });
-      ipInfo = await queryCurrentIpInfo(enableIpv6, preferProxyExit);
-      if (ipInfo) {
-        return {
-          ip: ipInfo.ip,
-          country: ipInfo.country,
-          countryCode: ipInfo.countryCode,
-          region: ipInfo.region,
-          isp: ipInfo.isp,
-          ipv6: ipInfo.ipv6
-        } as IpInfo;
-      }
-    }
-
-    const ipResult = await queryCurrentIpInfo(enableIpv6, preferProxyExit);
-    const result = ipResult ? ipResult.ip : 'Unknown';
-    let country = ipResult?.country ?? '';
-    if (country === '' && result !== 'Unknown') {
-      try {
-        country = (await this.sendMessageRequest(ClashRpcType.getCountryCode, [result])) as string;
-      } catch (e) {
-        hilog.warn(DOMAIN, TAG, 'getCountryCode RPC skipped: %{public}s', formatErr(e as Object));
-      }
+    hilog.warn(DOMAIN, TAG, 'checkIpInfo first attempt failed, retrying once (proxyExit=%{public}s)', String(preferProxyExit));
+    await new Promise<void>((r: Function) => { setTimeout(r, 800); });
+    ipInfo = await queryCurrentIpInfo(enableIpv6, preferProxyExit);
+    if (ipInfo) {
+      return {
+        ip: ipInfo.ip,
+        country: ipInfo.country,
+        countryCode: ipInfo.countryCode,
+        region: ipInfo.region,
+        isp: ipInfo.isp,
+        ipv6: ipInfo.ipv6
+      } as IpInfo;
     }
 
     return {
-      ip: result,
-      country: country,
-      countryCode: ipResult?.countryCode,
-      region: ipResult?.region,
-      isp: ipResult?.isp,
-      ipv6: ipResult?.ipv6
+      ip: 'Unknown',
+      country: ''
     } as IpInfo;
   }
 
@@ -407,6 +410,168 @@ export class SocketProxyService implements IClashManager {
   }
 
   async sendMessageRequest(
+    method: number,
+    params: (string | number | boolean)[] = []
+  ): Promise<string | number | boolean | undefined> {
+    if (
+      method === ClashRpcType.healthCheckBatch ||
+      method === ClashRpcType.load ||
+      method === ClashRpcType.updateProvider ||
+      method === ClashRpcType.updateGeoData ||
+      method === ClashRpcType.validConfig
+    ) {
+      return this.sendOneShotRequest(method, params);
+    }
+    const prev = this.rpcTail;
+    let release: () => void = () => {};
+    this.rpcTail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      return await this.sendPersistentRequest(method, params);
+    } finally {
+      release();
+    }
+  }
+
+  private async ensurePersistentRpcSocket(): Promise<socket.TCPSocket> {
+    let port = await this.readIpcPort();
+    if (port <= 0) {
+      throw new Error('VPN服务未启动');
+    }
+    if (this.rpcSocket && this.rpcSocketPort === port) {
+      return this.rpcSocket;
+    }
+    this.closePersistentRpcSocket();
+
+    const client = socket.constructTCPSocketInstance();
+    try {
+      await tryConnectTcp(client, port, 3, 250);
+    } catch (connErr) {
+      try { client.close(); } catch (_) {}
+      this.invalidateIpcPort();
+      const freshPort = await this.readIpcPort(true);
+      if (freshPort > 0 && freshPort !== port) {
+        port = freshPort;
+        const retryClient = socket.constructTCPSocketInstance();
+        try {
+          await tryConnectTcp(retryClient, port, 2, 200);
+          this.rpcSocket = retryClient;
+          this.rpcSocketPort = port;
+          this.active = true;
+          this.lastSocketAliveMs = Date.now();
+          return retryClient;
+        } catch (_) {
+          try { retryClient.close(); } catch (_) {}
+          this.invalidateIpcPort();
+        }
+      }
+      this.active = false;
+      const msg = formatErr(connErr as Object);
+      const err = new Error(`核心连接失败: ${msg}`);
+      this.notifyConnectionRefused(err);
+      throw err;
+    }
+    this.rpcSocket = client;
+    this.rpcSocketPort = port;
+    this.active = true;
+    this.lastSocketAliveMs = Date.now();
+    return client;
+  }
+
+  private async sendPersistentRequest(
+    method: number,
+    params: (string | number | boolean)[]
+  ): Promise<string | number | boolean | undefined> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const client = await this.ensurePersistentRpcSocket();
+      try {
+        return await this.exchangeOnSocket(client, method, params, 12000);
+      } catch (e) {
+        this.closePersistentRpcSocket();
+        const errObj = e instanceof Error ? e : new Error(formatErr(e as Object));
+        const msg = errObj.message;
+        if (attempt === 0 && (msg.includes('RPC 通信错误') || msg.includes('RPC 发送失败') || msg.includes('连接已断开'))) {
+          continue;
+        }
+        throw errObj;
+      }
+    }
+    throw new Error(`RPC 请求失败 (method=${method})`);
+  }
+
+  private exchangeOnSocket(
+    client: socket.TCPSocket,
+    method: number,
+    params: (string | number | boolean)[],
+    rpcTimeout: number
+  ): Promise<string | number | boolean | undefined> {
+    return new Promise((resolve, reject) => {
+      const decoder = util.TextDecoder.create('utf-8');
+      let fullMessage = '';
+      let settled = false;
+      let timeoutId: number | undefined;
+
+      const cleanup = () => {
+        if (timeoutId !== undefined) {
+          clearTimeout(timeoutId);
+          timeoutId = undefined;
+        }
+        try { client.off('message'); } catch (_) {}
+        try { client.off('error'); } catch (_) {}
+        try { client.off('close'); } catch (_) {}
+      };
+
+      const finishError = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      client.on('message', (value: socket.SocketMessageInfo) => {
+        if (settled) return;
+        const chunk = decoder.decodeToString(new Uint8Array(value.message), { stream: true });
+        fullMessage += chunk;
+        const eofIdx = fullMessage.indexOf('EOF');
+        if (eofIdx >= 0) {
+          const payload = fullMessage.substring(0, eofIdx);
+          this.lastSocketAliveMs = Date.now();
+          settled = true;
+          cleanup();
+          this.ParseMessage(payload, resolve, reject);
+        }
+      });
+
+      timeoutId = setTimeout(() => {
+        hilog.warn(DOMAIN, TAG, 'RPC method=%{public}d timeout (%{public}dms)', method, rpcTimeout);
+        this.closePersistentRpcSocket();
+        finishError(new Error(`RPC 请求超时 (method=${method})`));
+      }, rpcTimeout);
+
+      client.on('error', (err: BusinessError) => {
+        this.invalidateIpcPort();
+        const msg = formatErr(err as Object);
+        hilog.error(DOMAIN, TAG, 'RPC method=%{public}d socket error: %{public}s', method, msg);
+        finishError(new Error(`RPC 通信错误: ${msg}`));
+      });
+
+      client.on('close', () => {
+        this.closePersistentRpcSocket();
+        finishError(new Error(`RPC 连接已断开 (method=${method})`));
+      });
+
+      client.send({ data: JSON.stringify({ method, params }) + '\n', encoding: 'utf-8' }).catch((sendErr: BusinessError) => {
+        this.invalidateIpcPort();
+        const msg = formatErr(sendErr as Object);
+        hilog.error(DOMAIN, TAG, 'RPC method=%{public}d send failed: %{public}s', method, msg);
+        finishError(new Error(`RPC 发送失败: ${msg}`));
+      });
+    });
+  }
+
+  private async sendOneShotRequest(
     method: number,
     params: (string | number | boolean)[] = []
   ): Promise<string | number | boolean | undefined> {
