@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "FlClash HarmonyOS Client"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "FlClash Main Ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "FlClash"
+    },
+    {
+      "name": "vpn_ability_desc",
+      "value": "FlClash VPN Extension Service"
+    },
+    {
+      "name": "vpn_ability_label",
+      "value": "FlClash VPN"
+    },
+    {
+      "name": "form_ability_desc",
+      "value": "FlClash Desktop Widget Service"
+    },
+    {
+      "name": "form_ability_label",
+      "value": "FlClash Widget"
+    },
+    {
+      "name": "widget_display_name",
+      "value": "FlClash 代理状态"
+    },
+    {
+      "name": "widget_desc",
+      "value": "快速查看连接状态、当前订阅与实时网速"
+    }
+  ]
+}
