@@ -1,6 +1,5 @@
 import { common, Want } from '@kit.AbilityKit';
 import { power } from '@kit.BasicServicesKit';
-import { power } from '@kit.BasicServicesKit';
 import { vpnExtension } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
@@ -101,8 +100,6 @@ export class FlClashController {
   private trafficPoints: TrafficPoint[] = [];
   private logStopper: (() => void) | undefined = undefined;
   private isForeground: boolean = true;
-  private isDashboardActive: boolean = true;
-  private metricsTickCount: number = 0;
   private isDashboardActive: boolean = true;
   private metricsTickCount: number = 0;
   private vpnStartWallMs: number = 0;
