@@ -228,7 +228,17 @@ export class Dns {
   "fake-ip-range"?: string = "198.18.0.1/16"
   "fake-ip-filter"?: string[] = [
     "*.lan",
+    "*.local",
     "localhost.ptlogin2.qq.com",
+    "+.hicloud.com",
+    "+.huawei.com",
+    "+.dbankcdn.com",
+    "+.harmonyos.com",
+    "time.*.com",
+    "time.*.gov",
+    "ntp.*.com",
+    "*.ntp.org.cn",
+    "stun.*.*"
   ];
   /** mihomo 枚举: blacklist | whitelist | rule */
   "fake-ip-filter-mode"?: string;
@@ -250,7 +260,7 @@ export class Dns {
   /** Fake-IP IPv6 范围: 仅 dns.ipv6=true 时生效, 缺省由内核推导 */
   "fake-ip-range6"?: string = "";
   /** fake-ip 有效时间(秒): 默认 1 */
-  "fake-ip-ttl"?: number = 1;
+  "fake-ip-ttl"?: number = 300;
   /** fallback 懒查询: false=并发查询(UI 显示"fallback并发"), true=懒查询 */
   "fallback-lazy-query"?: boolean = true;
 }

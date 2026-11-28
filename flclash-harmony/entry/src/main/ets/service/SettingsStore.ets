@@ -165,6 +165,9 @@ export class SettingsStore {
       }
       if (parsed.dns) {
         base.dns = parsed.dns;
+        if (base.dns['fake-ip-ttl'] === undefined || base.dns['fake-ip-ttl'] <= 1) {
+          base.dns['fake-ip-ttl'] = 300;
+        }
       }
       if (parsed.sniffer) {
         base.sniffer = parsed.sniffer;
