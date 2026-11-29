@@ -49,6 +49,7 @@ export interface MetricsSnapshot {
   totalUp: number;
   totalDown: number;
   connectionCount?: number;
+  tunnelRunning?: boolean;
 }
 
 export interface AccessControl{

@@ -7,11 +7,11 @@
 ## 1. 基线与构建状态
 
 - **仓库与分支**：`WJL12345713/zhongzhuan`（`main`）
-- **当前代码版本号**：`versionName: "1.1.1"`、`versionCode: 1000003`（`flclash-harmony/AppScope/app.json5`）
+- **当前代码版本号**：`versionName: "1.1.2"`、`versionCode: 1000004`（`flclash-harmony/AppScope/app.json5`）
 - **上一云端基线构建**：
   - GitHub Actions 工作流：[`.github/workflows/build-hap.yml`](../../.github/workflows/build-hap.yml)
   - 基线构建：[Run #46147430505](https://github.com/WJL12345713/zhongzhuan/actions/runs/46147430505)（对应代码提交 `0df9165`）
-  - 本地最新未签名产物：`flclash-harmony/dist/FlClash-HarmonyOS-v1.1.1-unsigned.hap`（由 `ohos-cli` `hvigorw` Release 编译生成）
+  - 本地最新未签名产物：`flclash-harmony/dist/FlClash-HarmonyOS-v1.1.2-unsigned.hap`（由 `ohos-cli` `hvigorw` Release 编译生成）
 
 ---
 
@@ -92,6 +92,20 @@
 - **连接与 IPC 收敛效果**：
   - `198.18.*` Fake-IP 残留连接从 `v1.1.0` 的 `35` 条（含 `TIME_WAIT` 20 条、`CLOSE_WAIT` 9 条）降至 **`1` 条**；
   - `127.0.0.1` 回环 IPC 稳定为 `2` 条 `ESTABLISHED`（长连接复用生效，`0` 条 `TIME_WAIT`）。
+
+### 3.6 后台掉线恢复、策略组 `lazy` 回退与事件级诊断轨迹（`v1.1.2`）
+- **真机排查与机制定位**：
+  1. 连机抓包确认 `:vpn` 进程（`PID 30989`）曾在运行中途相比主进程（`PID 16786`）晚约 10 分钟单独重建，且曾出现 `127.0.0.1` IPC 在线但无 `vpn-tun` 与 `7890` 监听的状态；
+  2. `FlClashController.handleConnectionRefused()` 此前仅重启 `:vpn` 扩展并 `loadActiveProfile(false)`，未重建 `vpn-tun` 隧道也未同步纠正 UI `vpnRunning`，导致后台掉隧道后出现“假在线回大陆”。
+- **修复与增强内容**：
+  1. **真实隧道状态查询与对齐恢复**（`IClashManager.ts`、`FlClashVpnService.ets`、`SocketProxyService.ets`、`FlClashController.ets`）：
+     - 在 `:vpn` 侧实现 `ClashRpcType.queryTunnelState`、`GetVpnRunTime`，并在 `MetricsSnapshot` 中附带 `tunnelRunning`；
+     - 在 `doBootstrap()`、回前台 `setAppForeground(true)`、`tickMetrics()` 与 `handleConnectionRefused()` 统一走 `reconcileVpnState()`，发现 `vpnRunning` 与底层隧道状态失步时自动重建隧道并刷新代理状态，防止静默直连。
+  2. **恢复轻量化 `BackgroundKeepAlive` 后台任务与收敛 `lazy` 注入**（`FlClashController.ets`、`YamlUtils.ts`）：
+     - 在 `startVpn()` 与恢复成功后重新启用 `BackgroundKeepAlive.start()`（主 UI 进程退后台已停止一切定时器与轮询，仅保持 `dataTransfer` 后台标识防系统强杀关联扩展）；
+     - 取消 `YamlUtils.applyPowerDefaultsToDoc()` 对 `url-test` / `fallback` / `load-balance` 策略组强制注入 `lazy: true`（仅保留给 `proxy-providers` / `rule-providers`）。
+  3. **事件级零轮询诊断轨迹**（`DiagLog.ts`、`ClashVpnAbility.ets`、`FlClashVpnService.ets`、`FlClashController.ets`、`LogsView.ets`）：
+     - 新增 `DiagLog`（仅关键状态变化时追加写入沙箱 `vpn_diag.log`，上限 64KB 自动截断），并在 `LogsView` 顶栏新增“轨迹”弹窗支持查看、复制、清空。
 
 ---
 

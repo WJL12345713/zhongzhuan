@@ -351,6 +351,25 @@ export class SocketProxyService implements IClashManager {
     return json as boolean;
   }
 
+  async queryTunnelState(): Promise<boolean> {
+    try {
+      const result = await this.sendMessageRequest(ClashRpcType.queryTunnelState, []);
+      return result === true || result === 'true';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async queryVpnStartTime(): Promise<number> {
+    try {
+      const result = await this.sendMessageRequest(ClashRpcType.GetVpnRunTime, []);
+      const num = Number(result ?? 0);
+      return Number.isFinite(num) && num > 0 ? num : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   async getRuntime(): Promise<number> {
     let result = await this.sendMessageRequest(ClashRpcType.GetVpnRunTime);
     return result as number;

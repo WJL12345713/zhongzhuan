@@ -11,6 +11,7 @@ import {
   ConnectionInfo,
   countryNameToCode,
   countryToChinese,
+  DiagLog,
   formatErrorMessage,
   getHome,
   getProfilePath,
@@ -92,6 +93,7 @@ export class FlClashController {
   private initialized: boolean = false;
   private bootstrapPromise: Promise<void> | undefined = undefined;
   private ensureReadyPromise: Promise<boolean> | undefined = undefined;
+  private vpnReconcilePromise: Promise<void> | undefined = undefined;
   private vpnOpInFlight: boolean = false;
   private recovering: boolean = false;
   private ipCheckInFlight: boolean = false;
@@ -189,11 +191,27 @@ export class FlClashController {
     this.syncActiveProfileName(profiles, settings.currentProfileId);
 
     this.initialized = true;
-    this.refreshIpInfo(false).catch(() => {});
+    DiagLog.trimIfNeeded(context);
 
-    await this.ensureVpnExtensionReady(false);
-    await this.loadActiveProfile(false);
+    const extReady = await this.ensureVpnExtensionReady(false);
+    const tunnelActive = extReady ? await this.socketProxy.queryTunnelState() : false;
+    DiagLog.record(context, 'UI', 'bootstrap', `ext=${extReady} tun=${tunnelActive} ${this.diagSummary()}`);
+
+    if (tunnelActive) {
+      AppStorage.setOrCreate('vpnRunning', true);
+      const startMs = await this.socketProxy.queryVpnStartTime();
+      this.vpnStartWallMs = startMs > 0 ? startMs : Date.now();
+      AppStorage.setOrCreate('vpnDurationSec', Math.max(0, Math.floor((Date.now() - this.vpnStartWallMs) / 1000)));
+      BackgroundKeepAlive.start().catch(() => {});
+      if (this.isForeground && this.isDashboardActive) {
+        this.startTicker();
+      }
+    } else if (extReady) {
+      await this.loadActiveProfile(false);
+    }
+
     await this.refreshProxyGroups();
+    this.refreshIpInfo(false).catch(() => {});
     try {
       const ver = await this.socketProxy.getVersion();
       if (ver && ver.length > 0) {
@@ -331,18 +349,106 @@ export class FlClashController {
     await SettingsStore.save(this.context, settings);
   }
 
+  private diagSummary(): string {
+    const settings = SettingsStore.cached();
+    const cfg = SettingsStore.parseClashConfig(settings);
+    const stack = cfg.tun?.stack ?? 'unknown';
+    const mode = cfg.mode ?? ProxyMode.Rule;
+    const groups = this.getCachedProxyGroups();
+    const mainGroup = groups.length > 0 ? `${groups[0].name}=${groups[0].now}` : 'group=none';
+    return `stack=${stack} dnsOv=${cfg.overrideDns} sniffOv=${cfg.overrideSniffer} mode=${mode} ${mainGroup}`;
+  }
+
   private async handleConnectionRefused(): Promise<void> {
     if (this.recovering || !this.context) {
       return;
     }
     this.recovering = true;
     try {
-      const ready = await this.ensureVpnExtensionReady(false);
-      if (ready) {
-        await this.loadActiveProfile(false);
+      const uiThinksRunning = AppStorage.get<boolean>('vpnRunning') ?? false;
+      DiagLog.record(this.context, 'UI', 'conn_refused', `vpnRunning=${uiThinksRunning}`);
+      if (uiThinksRunning) {
+        await this.reconcileVpnState('conn_refused');
+      } else {
+        const ready = await this.ensureVpnExtensionReady(false);
+        if (ready) {
+          await this.loadActiveProfile(false);
+        }
       }
     } finally {
       this.recovering = false;
+    }
+  }
+
+  private async reconcileVpnState(reason: string): Promise<void> {
+    if (!this.context || this.vpnOpInFlight) {
+      return;
+    }
+    if (this.vpnReconcilePromise) {
+      return await this.vpnReconcilePromise;
+    }
+    const task = this.doReconcileVpnState(reason);
+    this.vpnReconcilePromise = task;
+    try {
+      await task;
+    } finally {
+      this.vpnReconcilePromise = undefined;
+    }
+  }
+
+  private async doReconcileVpnState(reason: string): Promise<void> {
+    if (!this.context || !(AppStorage.get<boolean>('vpnRunning') ?? false)) {
+      return;
+    }
+    let ready = await this.ensureVpnExtensionReady(false);
+    const tunnelAlive = ready ? await this.socketProxy.queryTunnelState() : false;
+    if (tunnelAlive) {
+      return;
+    }
+    if (ready && !await this.socketProxy.isSocketReady()) {
+      ready = false;
+    }
+    DiagLog.record(this.context, 'UI', 'tunnel_lost', `reason=${reason} extReady=${ready} ${this.diagSummary()}`);
+    if (this.vpnOpInFlight) {
+      return;
+    }
+    this.vpnOpInFlight = true;
+    AppStorage.setOrCreate('vpnBusy', true);
+    try {
+      if (!ready) {
+        ready = await this.ensureVpnExtensionReady(true);
+      }
+      if (!ready) {
+        throw new Error('VPN 扩展拉起失败');
+      }
+      await this.loadActiveProfile(false);
+      await this.pushVpnOptions();
+      let ok = await this.socketProxy.startClash();
+      if (!ok) {
+        ok = await this.socketProxy.startClash();
+      }
+      if (!ok) {
+        throw new Error('VPN 隧道恢复失败');
+      }
+      const startMs = await this.socketProxy.queryVpnStartTime();
+      this.vpnStartWallMs = startMs > 0 ? startMs : Date.now();
+      BackgroundKeepAlive.start().catch(() => {});
+      DiagLog.record(this.context, 'UI', 'tunnel_recovered', `reason=${reason}`);
+      this.syncWidget(true);
+      this.refreshProxyGroups().catch(() => {});
+      this.scheduleIpRefresh(1000, true);
+    } catch (err) {
+      const msg = formatErrorMessage(err as Object, '恢复失败');
+      AppStorage.setOrCreate('vpnRunning', false);
+      this.stopTicker();
+      await BackgroundKeepAlive.stop();
+      this.vpnStartWallMs = 0;
+      AppStorage.setOrCreate('vpnDurationSec', 0);
+      this.syncWidget(true);
+      DiagLog.record(this.context, 'UI', 'tunnel_recover_fail', `reason=${reason} err=${msg}`);
+    } finally {
+      this.vpnOpInFlight = false;
+      AppStorage.setOrCreate('vpnBusy', false);
     }
   }
 
@@ -455,6 +561,8 @@ export class FlClashController {
       AppStorage.setOrCreate('ipError', false);
       this.trafficPoints = [];
       this.metricsTickCount = 0;
+      BackgroundKeepAlive.start().catch(() => {});
+      DiagLog.record(this.context, 'UI', 'startVpn', this.diagSummary());
       if (this.isForeground && this.isDashboardActive) {
         this.startTicker();
       }
@@ -482,6 +590,7 @@ export class FlClashController {
         // ignore if already stopped
       }
       await BackgroundKeepAlive.stop();
+      DiagLog.record(this.context, 'UI', 'stopVpn', 'user_stop');
       this.metricsTickCount = 0;
       AppStorage.setOrCreate('vpnRunning', false);
       AppStorage.setOrCreate('speedUp', 0);
@@ -551,6 +660,7 @@ export class FlClashController {
         this.tickMetrics().catch(() => {});
         this.startTicker();
       }
+      this.reconcileVpnState('foreground').catch(() => {});
     }
     this.checkAutoUpdateProfiles().catch(() => {});
   }
@@ -632,6 +742,9 @@ export class FlClashController {
       if (snapshot.connectionCount !== undefined) {
         AppStorage.setOrCreate('connectionCount', snapshot.connectionCount);
       }
+      if (snapshot.tunnelRunning === false && (AppStorage.get<boolean>('vpnRunning') ?? false)) {
+        this.reconcileVpnState('metrics_mismatch').catch(() => {});
+      }
     } catch (_) {
       // ignore transient socket errors during shutdown
     }
@@ -680,6 +793,7 @@ export class FlClashController {
         AppStorage.setOrCreate('outboundIpType', '');
         AppStorage.setOrCreate('outboundTrustScore', -1);
         hilog.warn(DOMAIN, TAG, 'refreshIpInfo failed: no IP resolved');
+        DiagLog.record(this.context, 'UI', 'ip_fail', `proxy=${vpnRunning} ${this.diagSummary()}`);
         return undefined;
       }
 
@@ -697,6 +811,7 @@ export class FlClashController {
       AppStorage.setOrCreate('ipError', false);
       hilog.warn(DOMAIN, TAG, 'refreshIpInfo OK proxy=%{public}s ip=%{public}s country=%{public}s code=%{public}s',
         String(vpnRunning), info.ip, zhCountry, code);
+      DiagLog.record(this.context, 'UI', 'ip_ok', `proxy=${vpnRunning} ip=${info.ip} cc=${code} ${this.diagSummary()}`);
 
       const resolvedIp = info.ip;
       queryIpQuality(resolvedIp, clashCfg.ipv6).then((quality: IpQualityInfo | null) => {
@@ -837,6 +952,7 @@ export class FlClashController {
     settings.clashConfigJson = JSON.stringify(clashConfig);
     await SettingsStore.save(this.context, settings);
     AppStorage.setOrCreate('currentMode', mode);
+    DiagLog.record(this.context, 'UI', 'set_mode', `mode=${mode}`);
     this.syncWidget(true);
     if (await this.socketProxy.isSocketReady()) {
       await this.loadActiveProfile(true);
@@ -910,6 +1026,7 @@ export class FlClashController {
       this.socketProxy.clearConnections().catch(() => {});
       this.scheduleIpRefresh(1000, true);
     }
+    DiagLog.record(this.context, 'UI', 'select_proxy', `${groupName}->${proxyName}`);
     await this.refreshProxyGroups();
   }
 
@@ -1115,6 +1232,7 @@ export class FlClashController {
       await this.refreshProxyGroups();
     }
     await this.listProfiles();
+    DiagLog.record(this.context, 'UI', 'update_profile', `id=${id} active=${SettingsStore.cached().currentProfileId === id}`);
     AppStorage.setOrCreate('profilesRevision', Date.now());
   }
 

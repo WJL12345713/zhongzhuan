@@ -402,19 +402,8 @@ export class YamlUtils {
       }
     }
 
-    const groups = doc['proxy-groups'] as Array<Record<string, Object | undefined>> | undefined;
-    if (Array.isArray(groups)) {
-      for (const g of groups) {
-        if (!g || typeof g !== 'object') {
-          continue;
-        }
-        const gType = g['type'];
-        if ((gType === 'url-test' || gType === 'fallback' || gType === 'load-balance') && g['lazy'] === undefined) {
-          g['lazy'] = true;
-          changed = true;
-        }
-      }
-    }
+    // 注：不强制对 url-test / fallback / load-balance 策略组注入 lazy: true，
+    // 以避免后台空闲超时停测后卡在失效节点，保留订阅原策略组测速行为。
 
     const dns = doc['dns'] as Record<string, Object | undefined> | undefined;
     if (dns && typeof dns === 'object') {

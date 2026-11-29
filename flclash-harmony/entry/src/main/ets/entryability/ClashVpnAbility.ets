@@ -4,7 +4,7 @@ import { Want } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { SocketStubService } from 'proxy_core';
+import { DiagLog, SocketStubService } from 'proxy_core';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'FlClash.Vpn';
@@ -19,15 +19,18 @@ export default class ClashVpnAbility extends VpnExtensionAbility {
       this.stubService = new SocketStubService(this.context);
       await this.stubService.startService(requestId);
       hilog.info(DOMAIN, TAG, 'ClashVpnAbility started requestId=%{public}d', requestId);
+      DiagLog.record(this.context, 'VPN', 'ability_create', `req=${requestId}`);
     } catch (error) {
       const bErr = error as BusinessError;
       const msg = error instanceof Error ? error.message : `code=${bErr?.code ?? ''} ${bErr?.message ?? String(error)}`;
       hilog.error(DOMAIN, TAG, 'ClashVpnAbility onCreate error: %{public}s', msg);
+      DiagLog.record(this.context, 'VPN', 'ability_create_err', msg);
     }
   }
 
   onDestroy(): void {
     hilog.info(DOMAIN, TAG, 'ClashVpnAbility onDestroy');
+    DiagLog.record(this.context, 'VPN', 'ability_destroy');
     try {
       this.stubService?.destroy();
     } catch (error) {

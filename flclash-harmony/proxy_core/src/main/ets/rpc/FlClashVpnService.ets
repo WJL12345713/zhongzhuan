@@ -32,6 +32,7 @@ import { ConnectionInfo, LogInfo, Proxy, Provider, ProxyGroup, ProxyMode, ProxyT
 import { getHome } from '../appPath';
 import { ClashConfig, Tun, UpdateConfigParams } from '../models/ClashConfig';
 import { readText } from '../fileUtils';
+import { DiagLog } from '../utils/DiagLog';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'FlClash.VpnSvc';
@@ -106,7 +107,10 @@ export class FlClashVpnService extends CommonVpnService {
   private cachedRawOptions: VpnRawOptions | undefined = undefined;
   private logClientId: number = -1;
   private isStopped: boolean = false;
+  private tunnelRunning: boolean = false;
+  private vpnStartTimeMs: number = 0;
   private protectLogCount: number = 0;
+  private protectFailCount: number = 0;
 
   override async onRemoteMessageRequest(
     client: socket.LocalSocketConnection,
@@ -240,6 +244,7 @@ export class FlClashVpnService extends CommonVpnService {
       case ClashRpcType.load: {
         const res = await updateConfig(String(data[0] ?? ''));
         hilog.warn(DOMAIN, TAG, 'loadConfig result=%{public}s', res || 'OK');
+        DiagLog.record(this.context, 'VPN', 'loadConfig', res || 'OK');
         return res;
       }
       case ClashRpcType.queryProxyGroup: {
@@ -255,6 +260,7 @@ export class FlClashVpnService extends CommonVpnService {
         const res = await changeProxy(JSON.stringify(payload));
         hilog.warn(DOMAIN, TAG, 'changeProxy %{public}s -> %{public}s result=%{public}s',
           groupName, proxyName, res || 'OK');
+        DiagLog.record(this.context, 'VPN', 'changeProxy', `${groupName}->${proxyName}:${res || 'OK'}`);
         return res;
       }
       case ClashRpcType.healthCheck: {
@@ -348,7 +354,8 @@ export class FlClashVpnService extends CommonVpnService {
           up: nowUp,
           down: nowDown,
           totalUp: totUp,
-          totalDown: totDown
+          totalDown: totDown,
+          tunnelRunning: this.tunnelRunning && !this.isStopped && this.vpnConnection !== undefined
         };
         if (includeConnections) {
           try {
@@ -360,6 +367,12 @@ export class FlClashVpnService extends CommonVpnService {
           }
         }
         return JSON.stringify(snapshot);
+      }
+      case ClashRpcType.queryTunnelState: {
+        return this.tunnelRunning && !this.isStopped && this.vpnConnection !== undefined;
+      }
+      case ClashRpcType.GetVpnRunTime: {
+        return (this.tunnelRunning && !this.isStopped && this.vpnConnection !== undefined) ? this.vpnStartTimeMs : 0;
       }
       case ClashRpcType.VpnConfigInited: {
         return 'true';
@@ -467,7 +480,10 @@ export class FlClashVpnService extends CommonVpnService {
 
   override async startVpn(): Promise<boolean> {
     this.isStopped = false;
+    this.tunnelRunning = false;
+    this.vpnStartTimeMs = 0;
     this.protectLogCount = 0;
+    this.protectFailCount = 0;
     if (this.vpnConnection) {
       this.vpnConnection.destroy();
       this.vpnConnection = undefined;
@@ -489,10 +505,17 @@ export class FlClashVpnService extends CommonVpnService {
       hilog.warn(DOMAIN, TAG, 'startVpn tunFd=%{public}d', tunFd);
       if (tunFd > -1) {
         this.startClash(tunFd);
+        this.tunnelRunning = true;
+        this.vpnStartTimeMs = Date.now();
+        DiagLog.record(this.context, 'VPN', 'startVpn_ok', `fd=${tunFd} mtu=${config.mtu} ipv6=${config.isIPv6Accepted}`);
+      } else {
+        DiagLog.record(this.context, 'VPN', 'startVpn_fail', `fd=${tunFd}`);
       }
       return tunFd > -1;
     } catch (error) {
-      hilog.error(DOMAIN, TAG, 'startVpn error: %{public}s', formatErr(error as Object));
+      const msg = formatErr(error as Object);
+      hilog.error(DOMAIN, TAG, 'startVpn error: %{public}s', msg);
+      DiagLog.record(this.context, 'VPN', 'startVpn_err', msg);
       return false;
     }
   }
@@ -518,17 +541,24 @@ export class FlClashVpnService extends CommonVpnService {
         }
       }).catch((protectErr: Error) => {
         hilog.error(DOMAIN, TAG, 'protect failed fd=%{public}d id=%{public}d err=%{public}s', fd, id, protectErr.message);
+        if (this.protectFailCount < 5) {
+          this.protectFailCount++;
+          DiagLog.record(this.context, 'VPN', 'protect_fail', `fd=${fd} err=${protectErr.message}`);
+        }
       });
     });
   }
 
   stopVpn() {
+    this.tunnelRunning = false;
+    this.vpnStartTimeMs = 0;
     if (this.isStopped) return;
     this.isStopped = true;
     try {
       stopTun();
     } catch (_) {}
     super.stopVpn();
+    DiagLog.record(this.context, 'VPN', 'stopVpn', 'stopped');
   }
 
   private async protectWithRetry(fd: number, retries: number): Promise<void> {

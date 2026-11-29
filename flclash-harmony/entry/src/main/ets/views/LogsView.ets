@@ -1,4 +1,6 @@
-import { LogInfo, LogLevel } from 'proxy_core';
+import { common } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { DiagLog, LogInfo, LogLevel } from 'proxy_core';
 import { DesignTokens, EmptyStateCard, ListDataSource, SubPageHeader } from '../components/DesignComponents';
 import { FlClashController } from '../service/FlClashController';
 import { ThemePalette, ThemeService } from '../service/ThemeService';
@@ -66,6 +68,8 @@ export struct LogsView {
   @State paused: boolean = false;
   @State filterLevel: string = 'all';
   @State keyword: string = '';
+  @State showDiagSheet: boolean = false;
+  @State diagLines: string[] = [];
 
   private logs: LogRowEntry[] = [];
   private dataSource: ListDataSource<LogRowEntry> = new ListDataSource<LogRowEntry>();
@@ -175,9 +179,131 @@ export struct LogsView {
     return ['all', 'info', 'warning', 'error', 'debug'];
   }
 
+  private async openDiagSheet(): Promise<void> {
+    const ctx = this.getUIContext().getHostContext() as common.Context;
+    this.diagLines = await DiagLog.readTail(ctx, 120);
+    this.showDiagSheet = true;
+  }
+
+  private async refreshDiag(): Promise<void> {
+    const ctx = this.getUIContext().getHostContext() as common.Context;
+    this.diagLines = await DiagLog.readTail(ctx, 120);
+  }
+
+  private async clearDiag(): Promise<void> {
+    const ctx = this.getUIContext().getHostContext() as common.Context;
+    await DiagLog.clear(ctx);
+    this.diagLines = [];
+  }
+
+  private copyDiag(): void {
+    const content = this.diagLines.join('\n');
+    if (content.length === 0) {
+      return;
+    }
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, content);
+      pasteboard.getSystemPasteboard().setData(data).then(() => {
+        this.getUIContext().getPromptAction().showToast({ message: '已复制诊断轨迹', duration: 1600 });
+      }).catch(() => {});
+    } catch (_) {}
+  }
+
+  @Builder
+  DiagSheetBuilder() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Text('VPN 诊断轨迹')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().textPrimary)
+          .layoutWeight(1)
+
+        Text('刷新')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().primary)
+          .backgroundColor(this.palette().chipBg)
+          .borderRadius(DesignTokens.RADIUS_PILL)
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .onClick(() => {
+            this.refreshDiag();
+          })
+
+        Text('复制')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().onPrimary)
+          .backgroundColor(this.palette().primary)
+          .borderRadius(DesignTokens.RADIUS_PILL)
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .onClick(() => {
+            this.copyDiag();
+          })
+
+        Text('清空')
+          .fontSize(12)
+          .fontColor(this.palette().danger)
+          .backgroundColor(this.palette().chipBg)
+          .borderRadius(DesignTokens.RADIUS_PILL)
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .onClick(() => {
+            this.clearDiag();
+          })
+      }
+      .width('100%')
+
+      if (this.diagLines.length === 0) {
+        Column() {
+          Text('暂无状态轨迹记录，开启代理或在后台切换后会自动记录关键事件。')
+            .fontSize(13)
+            .fontColor(this.palette().textSecondary)
+            .textAlign(TextAlign.Center)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else {
+        Scroll() {
+          Text(this.diagLines.join('\n'))
+            .fontSize(11)
+            .fontColor(this.palette().textPrimary)
+            .copyOption(CopyOptions.LocalDevice)
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .align(Alignment.TopStart)
+        .padding(12)
+        .borderRadius(DesignTokens.RADIUS_MD)
+        .backgroundColor(this.palette().cardBg)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding(16)
+    .backgroundColor(this.palette().pageBg)
+  }
+
   @Builder
   HeaderTrailing() {
     Row({ space: 8 }) {
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.doc_plaintext'))
+          .fontSize(13)
+          .fontColor([this.palette().primary])
+        Text('轨迹')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().primary)
+      }
+      .backgroundColor(this.palette().chipBg)
+      .borderRadius(DesignTokens.RADIUS_PILL)
+      .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+      .onClick(() => {
+        this.openDiagSheet();
+      })
+
       Row({ space: 4 }) {
         SymbolGlyph(this.paused ? $r('sys.symbol.play_fill') : $r('sys.symbol.pause_fill'))
           .fontSize(13)
@@ -322,5 +448,10 @@ export struct LogsView {
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette().pageBg)
+    .bindSheet($$this.showDiagSheet, this.DiagSheetBuilder(), {
+      height: SheetSize.LARGE,
+      dragBar: true,
+      backgroundColor: this.palette().pageBg
+    })
   }
 }
